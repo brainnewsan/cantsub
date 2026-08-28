@@ -2,6 +2,11 @@ module.exports = {
   packagerConfig: {
     asar: true,
     appBundleId: 'com.cantsub.app',
+    // Seal the complete app bundle for local/test distribution. A Developer
+    // ID identity and notarization credentials can replace this for production.
+    osxSign: {
+      identity: '-',
+    },
     // Uncomment after adding an icns asset:
     // icon: 'assets/icon',
   },
