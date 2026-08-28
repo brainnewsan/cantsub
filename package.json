@@ -1,7 +1,7 @@
 {
   "name": "cantsub",
   "productName": "CantSub",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "廣東話字幕生成器 - Cantonese Subtitle Generator",
   "main": ".vite/build/main.js",
   "scripts": {
