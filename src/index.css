@@ -1,0 +1,16 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  overflow: hidden;
+  background: #f5f7fb;
+}
+
+#root {
+  height: 100vh;
+  overflow-y: auto;
+  background: #f5f7fb;
+}
