@@ -1,3 +1,6 @@
+const path = require('path');
+const { execFileSync } = require('child_process');
+
 module.exports = {
   packagerConfig: {
     asar: true,
@@ -7,6 +10,9 @@ module.exports = {
     osxSign: {
       identity: '-',
     },
+    extraResource: [
+      'assets/runtime',
+    ],
     // Uncomment after adding an icns asset:
     // icon: 'assets/icon',
   },
@@ -24,6 +30,28 @@ module.exports = {
       platforms: ['darwin'],
     },
   ],
+  hooks: {
+    postPackage: async (_forgeConfig, packageResult) => {
+      if (packageResult.platform !== 'darwin') return;
+      for (const outputPath of packageResult.outputPaths) {
+        const appPath = path.join(outputPath, 'CantSub.app');
+        execFileSync('codesign', [
+          '--force',
+          '--deep',
+          '--sign', '-',
+          '--timestamp=none',
+          appPath,
+        ], { stdio: 'inherit' });
+        execFileSync('codesign', [
+          '--verify',
+          '--deep',
+          '--strict',
+          '--verbose=2',
+          appPath,
+        ], { stdio: 'inherit' });
+      }
+    },
+  },
   plugins: [
     {
       name: '@electron-forge/plugin-vite',

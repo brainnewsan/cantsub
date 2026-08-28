@@ -12,23 +12,24 @@ CantSub 是一款以 Electron 製作的本機廣東話字幕工具，使用 Whis
 - 音訊及字幕全程留在本機
 - 使用本機 Qwen3 小型模型潤飾書面語
 
+## 安裝及使用
+
+目前主要支援 Apple Silicon Mac。從 GitHub Release 下載 DMG 後，把 CantSub 拖進「應用程式」即可；FFmpeg、WhisperKit CLI 及本機書面語引擎已包含在應用程式內，不需要安裝 Homebrew 或使用終端機。
+
+首次轉錄及首次產生書面語時，CantSub 會自動下載所需模型，合共約 4.8 GB。下載完成後可離線使用。
+
 ## 開發環境
 
-目前主要支援 Apple Silicon Mac。執行前需要：
-
-- Node.js
-- Homebrew `whisperkit-cli`
-- Homebrew `llama.cpp`
+從原始碼執行需要 Node.js：
 
 ```bash
-brew install whisperkit-cli llama.cpp
 npm install
 npm start
 ```
 
 ## 模型
 
-模型檔案不會提交到 Git repository。首次使用時應從固定版本的 GitHub Release 或官方模型來源下載，並以 SHA-256 驗證完整性。
+模型檔案不會提交到 Git repository。應用程式首次使用時會從固定版本的 GitHub Release 自動下載，並以 SHA-256 驗證完整性。
 
 - WhisperKit：`openai_whisper-large-v3`
 - 書面語：`Qwen3-1.7B-Q4_K_M.gguf`
@@ -39,4 +40,4 @@ CantSub 不會把音訊、影片或字幕上傳到雲端。請勿將包含個人
 
 ## 狀態
 
-這是開發中的早期版本。Windows 推理後端、應用程式簽署、自動模型下載及多來源下載備援仍在規劃中。
+這是開發中的早期版本。目前的 DMG 是 Apple Silicon 版本；Windows 推理後端、Apple 公證及多來源下載備援仍在規劃中。

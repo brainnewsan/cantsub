@@ -5,6 +5,7 @@ const https = require('https');
 const http = require('http');
 const { execFile, exec, spawn } = require('child_process');
 const os = require('os');
+const crypto = require('crypto');
 
 // Handle creating/removing shortcuts on Windows when installing/uninstalling.
 try {
@@ -18,6 +19,25 @@ try {
 let mainWindow = null;
 
 const SUPPORTED_EXTENSIONS = ['mp4', 'mp3', 'm4a', 'wav', 'mkv', 'mov', 'avi', 'flac', 'ogg', 'wma', 'aac'];
+
+function getBundledRuntimePath(name) {
+  if (!app.isPackaged) return path.join(__dirname, '..', 'assets', 'runtime', name);
+  return path.join(process.resourcesPath, 'runtime', name);
+}
+
+function getFfmpegPath() {
+  const bundled = getBundledRuntimePath('ffmpeg');
+  if (fs.existsSync(bundled)) return bundled;
+  try {
+    let resolved = require('ffmpeg-static');
+    if (typeof resolved === 'object' && resolved.path) resolved = resolved.path;
+    if (app.isPackaged) resolved = resolved.replace('app.asar', 'app.asar.unpacked');
+    if (fs.existsSync(resolved)) return resolved;
+  } catch (error) {
+    // Fall through to a system installation for development compatibility.
+  }
+  return 'ffmpeg';
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -186,6 +206,7 @@ const WHISPERKIT_MODEL_FOLDER = 'openai_whisper-large-v3';
 
 function getWhisperKitCliPath() {
   const candidates = [
+    getBundledRuntimePath('whisperkit-cli'),
     '/opt/homebrew/bin/whisperkit-cli',
     '/usr/local/bin/whisperkit-cli',
     process.env.WHISPERKIT_CLI_PATH,
@@ -604,7 +625,7 @@ ipcMain.handle('transcribe-whisperkit', async (
 
     const cliPath = getWhisperKitCliPath();
     if (!cliPath) {
-      throw new Error('找不到 WhisperKit CLI。請先執行：brew install whisperkit-cli');
+      throw new Error('應用程式缺少內置的 WhisperKit 元件，請重新下載及安裝 CantSub。');
     }
     if (process.platform !== 'darwin' || process.arch !== 'arm64') {
       throw new Error('WhisperKit 需要 Apple Silicon Mac。請改用相容引擎。');
@@ -612,13 +633,7 @@ ipcMain.handle('transcribe-whisperkit', async (
 
     let audioPath = filePath;
     if (path.extname(filePath).toLowerCase() !== '.wav') {
-      let ffmpegPath;
-      try {
-        ffmpegPath = require('ffmpeg-static');
-        if (typeof ffmpegPath === 'object' && ffmpegPath.path) ffmpegPath = ffmpegPath.path;
-      } catch (error) {
-        ffmpegPath = 'ffmpeg';
-      }
+      const ffmpegPath = getFfmpegPath();
 
       transcription.tempWavPath = path.join(os.tmpdir(), `cantsub_wk_${Date.now()}.wav`);
       audioPath = transcription.tempWavPath;
@@ -787,18 +802,7 @@ ipcMain.handle('transcribe', async (
       let tempWavPath = null;
 
       if (ext !== '.wav') {
-        // Use ffmpeg-static to convert to wav
-        let ffmpegPath;
-        try {
-          ffmpegPath = require('ffmpeg-static');
-          // ffmpeg-static may export the path directly or as .path
-          if (typeof ffmpegPath === 'object' && ffmpegPath.path) {
-            ffmpegPath = ffmpegPath.path;
-          }
-        } catch (e) {
-          // fallback to system ffmpeg
-          ffmpegPath = 'ffmpeg';
-        }
+        const ffmpegPath = getFfmpegPath();
 
         const tmpDir = os.tmpdir();
         const wavName = `cantsub_${Date.now()}.wav`;
@@ -1237,9 +1241,83 @@ function convertSrtToWrittenChinese(srtContent) {
 
 function findLlamaCli() {
   return [
+    getBundledRuntimePath('llama-cli'),
     '/opt/homebrew/bin/llama-cli',
     '/usr/local/bin/llama-cli',
   ].find((candidate) => fs.existsSync(candidate)) || null;
+}
+
+const WRITING_MODEL_URL = 'https://github.com/brainnewsan/cantsub/releases/download/v0.1.0/Qwen3-1.7B-Q4_K_M.gguf';
+const WRITING_MODEL_SHA256 = 'd2387ca2dbfee2ffabce7120d3770dadca0b293052bc2f0e138fdc940d9bc7b5';
+
+function downloadRuntimeFile(url, destination, transcription, redirectCount = 0) {
+  return new Promise((resolve, reject) => {
+    if (redirectCount > 8) return reject(new Error('模型下載重新導向次數過多。'));
+    const client = url.startsWith('https:') ? https : http;
+    const request = client.get(url, (response) => {
+      if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
+        response.resume();
+        const nextUrl = new URL(response.headers.location, url).toString();
+        return downloadRuntimeFile(nextUrl, destination, transcription, redirectCount + 1)
+          .then(resolve, reject);
+      }
+      if (response.statusCode !== 200) {
+        response.resume();
+        return reject(new Error(`模型下載失敗（HTTP ${response.statusCode}）。`));
+      }
+
+      const total = Number(response.headers['content-length']) || 0;
+      let downloaded = 0;
+      const output = fs.createWriteStream(destination);
+      response.on('data', (chunk) => {
+        downloaded += chunk.length;
+        const percent = total ? Math.round(downloaded / total * 100) : null;
+        sendTranscribeProgress(
+          `首次使用：正在下載書面語模型${percent === null ? '…' : `… ${percent}%`}`,
+          null,
+          'downloading-language-model'
+        );
+      });
+      response.pipe(output);
+      output.on('finish', () => output.close(resolve));
+      output.on('error', reject);
+    });
+    request.on('error', reject);
+    transcription.process = {
+      killed: false,
+      kill() {
+        this.killed = true;
+        request.destroy(new Error('TRANSCRIPTION_CANCELED'));
+      },
+    };
+  });
+}
+
+async function ensureWritingModel(transcription) {
+  const modelDir = path.join(app.getPath('userData'), 'language-models');
+  const modelPath = path.join(modelDir, 'Qwen3-1.7B-Q4_K_M.gguf');
+  if (fs.existsSync(modelPath)) return modelPath;
+
+  fs.mkdirSync(modelDir, { recursive: true });
+  const partialPath = `${modelPath}.download`;
+  try { if (fs.existsSync(partialPath)) fs.unlinkSync(partialPath); } catch (error) { /* ignore */ }
+  await downloadRuntimeFile(WRITING_MODEL_URL, partialPath, transcription);
+  if (transcription.canceled) throw new Error('TRANSCRIPTION_CANCELED');
+
+  sendTranscribeProgress('正在驗證書面語模型…', null, 'verifying-language-model');
+  const hash = crypto.createHash('sha256');
+  await new Promise((resolve, reject) => {
+    const input = fs.createReadStream(partialPath);
+    input.on('data', (chunk) => hash.update(chunk));
+    input.on('end', resolve);
+    input.on('error', reject);
+  });
+  if (hash.digest('hex') !== WRITING_MODEL_SHA256) {
+    try { fs.unlinkSync(partialPath); } catch (error) { /* ignore */ }
+    throw new Error('書面語模型校驗失敗，請重新下載。');
+  }
+  fs.renameSync(partialPath, modelPath);
+  return modelPath;
 }
 
 /**
@@ -1249,12 +1327,15 @@ function findLlamaCli() {
  */
 async function convertSrtWithLocalLanguageModel(srtContent, transcription) {
   const llamaCli = findLlamaCli();
-  const modelPath = path.join(
-    app.getPath('userData'),
-    'language-models',
-    'Qwen3-1.7B-Q4_K_M.gguf'
-  );
-  if (!llamaCli || !fs.existsSync(modelPath)) return convertSrtToWrittenChinese(srtContent);
+  if (!llamaCli) return convertSrtToWrittenChinese(srtContent);
+  let modelPath;
+  try {
+    modelPath = await ensureWritingModel(transcription);
+  } catch (error) {
+    if (error.message === 'TRANSCRIPTION_CANCELED') throw error;
+    console.warn('Unable to prepare writing model:', error.message);
+    return convertSrtToWrittenChinese(srtContent);
+  }
 
   const blocks = srtContent.trim().split(/\n\s*\n/u).map((block) => block.split('\n'));
   const texts = blocks.map((lines) => lines.slice(2).join(' ').trim());
@@ -1277,7 +1358,15 @@ async function convertSrtWithLocalLanguageModel(srtContent, transcription) {
         '--no-display-prompt', '--simple-io', '--no-perf',
         '--temp', '0.2', '--ctx-size', '8192', '--n-predict', String(Math.max(512, texts.length * 32)),
         '--prompt', prompt,
-      ], { env: process.env });
+      ], {
+        env: {
+          ...process.env,
+          DYLD_LIBRARY_PATH: [
+            getBundledRuntimePath('lib'),
+            process.env.DYLD_LIBRARY_PATH,
+          ].filter(Boolean).join(path.delimiter),
+        },
+      });
       transcription.process = child;
       child.stdin.end();
       let stdout = '';
@@ -1504,8 +1593,8 @@ ipcMain.handle('check-dependencies', async () => {
 
   // Check ffmpeg-static
   try {
-    const ffmpegPath = require('ffmpeg-static');
-    results.ffmpeg = !!(ffmpegPath);
+    const ffmpegPath = getFfmpegPath();
+    results.ffmpeg = fs.existsSync(ffmpegPath);
   } catch (e) {
     // Check system ffmpeg
     await new Promise((res) => {
