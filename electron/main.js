@@ -339,6 +339,7 @@ function runWhisperKitProcess({
   reportDir,
   chunkingStrategy,
   computeProfile,
+  concurrentWorkerCount,
   wordTimestamps,
   transcription,
 }) {
@@ -364,6 +365,7 @@ function runWhisperKitProcess({
       '--chunking-strategy', chunkingStrategy,
       '--audio-encoder-compute-units', computeProfile.encoder,
       '--text-decoder-compute-units', computeProfile.decoder,
+      '--concurrent-worker-count', String(concurrentWorkerCount),
       '--compression-ratio-threshold', '2.0',
       '--logprob-threshold=-0.8',
       '--no-speech-threshold', '0.5',
@@ -381,6 +383,7 @@ function runWhisperKitProcess({
       pid: child.pid,
       chunkingStrategy,
       computeProfile,
+      concurrentWorkerCount,
       modelName,
       wordTimestamps,
     });
@@ -691,9 +694,11 @@ ipcMain.handle('transcribe-whisperkit', async (
     let modelPath = findWhisperKitModel(modelsDir, selectedSpeedMode.modelFolder);
     const prompt = '';
     const languageCode = language === 'written' || language === 'zh' ? 'zh' : 'yue';
+    const totalMemoryGb = os.totalmem() / (1024 ** 3);
+    const concurrentWorkerCount = totalMemoryGb <= 12 ? 1 : 2;
     const profiles = [
+      { encoder: 'cpuAndNeuralEngine', decoder: 'cpuAndNeuralEngine', label: 'Neural Engine' },
       { encoder: 'cpuAndGPU', decoder: 'cpuAndGPU', label: 'GPU' },
-      { encoder: 'cpuAndNeuralEngine', decoder: 'cpuAndGPU', label: 'Neural Engine' },
     ];
 
     let lastError = null;
@@ -706,7 +711,7 @@ ipcMain.handle('transcribe-whisperkit', async (
         if (strategy === 'none') {
           sendTranscribeProgress('VAD 未找到可靠人聲，正在以完整音訊重試…', null, 'retrying');
         } else if (profileIndex > 0) {
-          sendTranscribeProgress(`GPU 載入失敗，正在切換至 ${profile.label}…`, null, 'retrying');
+          sendTranscribeProgress(`Neural Engine 載入失敗，正在切換至 ${profile.label}…`, null, 'retrying');
         } else if (!modelPath) {
           sendTranscribeProgress(
             `首次使用：準備下載 ${selectedSpeedMode.modelLabel} 模型（${selectedSpeedMode.modelSize}）…`,
@@ -737,6 +742,7 @@ ipcMain.handle('transcribe-whisperkit', async (
             reportDir,
             chunkingStrategy: strategy,
             computeProfile: profile,
+            concurrentWorkerCount,
             wordTimestamps: selectedSpeedMode.wordTimestamps,
             transcription,
           });
