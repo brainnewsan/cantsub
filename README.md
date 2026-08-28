@@ -14,9 +14,9 @@ CantSub 是一款以 Electron 製作的本機廣東話字幕工具，使用 Whis
 
 ## 安裝及使用
 
-目前主要支援 Apple Silicon Mac。從 GitHub Release 下載 DMG 後，把 CantSub 拖進「應用程式」即可；FFmpeg、WhisperKit CLI 及本機書面語引擎已包含在應用程式內，不需要安裝 Homebrew 或使用終端機。
+目前支援 Apple Silicon Mac（M1 或更新晶片），完整功能需要 macOS 15 或以上。從 GitHub Release 下載 DMG 後，把 CantSub 拖進「應用程式」即可；FFmpeg、WhisperKit CLI 及本機書面語引擎已包含在應用程式內，不需要安裝 Homebrew 或使用終端機。
 
-首次轉錄及首次產生書面語時，CantSub 會自動下載所需模型，合共約 4.8 GB。下載完成後可離線使用。
+首次轉錄及首次產生書面語時，CantSub 會自動下載所需模型，合共約 4.8 GB。首次設定需要穩定網絡，建議預留至少 8 GB 可用磁碟空間；下載完成後可離線使用。
 
 ## 開發環境
 
