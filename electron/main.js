@@ -393,6 +393,31 @@ function runWhisperKitProcess({
     let transcriptionStarted = false;
     let lastReportedPercent = null;
     let lastElapsedSecond = -1;
+    let modelLoadingStartedAt = null;
+    let modelLoadingTimer = null;
+
+    const stopModelLoadingTimer = () => {
+      if (modelLoadingTimer) clearInterval(modelLoadingTimer);
+      modelLoadingTimer = null;
+    };
+
+    const startModelLoadingTimer = () => {
+      if (modelLoadingTimer) return;
+      modelLoadingStartedAt = Date.now();
+      sendTranscribeProgress(
+        `正在為 Neural Engine 載入／編譯 ${modelLabel}… 首次使用可能需數分鐘`,
+        null,
+        'compiling-model'
+      );
+      modelLoadingTimer = setInterval(() => {
+        const elapsedSeconds = (Date.now() - modelLoadingStartedAt) / 1000;
+        sendTranscribeProgress(
+          `正在為 Neural Engine 載入／編譯 ${modelLabel}… 已用 ${formatElapsedSeconds(elapsedSeconds)}`,
+          null,
+          'compiling-model'
+        );
+      }, 5000);
+    };
 
     const handleOutput = (chunk) => {
       const text = stripAnsi(chunk.toString());
@@ -402,9 +427,10 @@ function runWhisperKitProcess({
         sendTranscribeProgress(`首次使用：正在下載 ${modelLabel} 模型（${modelSize}）…`, null, 'downloading');
       }
       if (/Initializing models|Model initialization/i.test(text)) {
-        sendTranscribeProgress(`正在載入 WhisperKit ${modelLabel}…`, null, 'loading');
+        startModelLoadingTimer();
       }
       if (/Starting transcription with progress tracking/i.test(text)) {
+        stopModelLoadingTimer();
         transcriptionStarted = true;
         sendTranscribeProgress('正在解碼第一批人聲…', null, 'transcribing');
       }
@@ -453,12 +479,14 @@ function runWhisperKitProcess({
     child.on('error', (error) => {
       if (settled) return;
       settled = true;
+      stopModelLoadingTimer();
       console.error('[WhisperKit] process error', { pid: child.pid, error: error.message });
       reject(new Error(`無法啟動 WhisperKit：${error.message}`));
     });
     child.on('close', (code, signal) => {
       if (settled) return;
       settled = true;
+      stopModelLoadingTimer();
       console.log('[WhisperKit] process closed', { pid: child.pid, code, signal });
       if (transcription.canceled) {
         reject(new Error('TRANSCRIPTION_CANCELED'));
