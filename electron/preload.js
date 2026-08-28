@@ -26,8 +26,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcribe', filePath, modelPath, language, task, customPrompt),
 
   // Run the native Apple Silicon WhisperKit engine.
-  transcribeWhisperKit: (filePath, language, captionStyle) =>
-    ipcRenderer.invoke('transcribe-whisperkit', filePath, language, captionStyle),
+  transcribeWhisperKit: (filePath, language, captionStyle, speedMode) =>
+    ipcRenderer.invoke('transcribe-whisperkit', filePath, language, captionStyle, speedMode),
 
   // Report whether WhisperKit and its full-quality model are ready.
   getTranscriptionEngineStatus: () =>

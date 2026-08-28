@@ -4,6 +4,7 @@ import { getBasename } from './utils/fileUtils.js';
 
 import FileDropZone from './components/FileDropZone.jsx';
 import CaptionStyleSelector from './components/CaptionStyleSelector.jsx';
+import TranscriptionSpeedSelector from './components/TranscriptionSpeedSelector.jsx';
 import EngineSelector from './components/EngineSelector.jsx';
 import ModelList from './components/ModelList.jsx';
 import TranscribePanel from './components/TranscribePanel.jsx';
@@ -12,6 +13,7 @@ import SrtOutput from './components/SrtOutput.jsx';
 export default function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [captionStyle, setCaptionStyle] = useState('sentence');
+  const [speedMode, setSpeedMode] = useState('balanced');
   const [engine, setEngine] = useState('whisperkit');
   const [engineStatus, setEngineStatus] = useState(null);
   const [selectedModel, setSelectedModel] = useState(null);
@@ -116,7 +118,8 @@ export default function App() {
         result = await window.electronAPI.transcribeWhisperKit(
           selectedFile.path,
           language,
-          captionStyle
+          captionStyle,
+          speedMode
         );
       } else {
         const downloadedModel = downloadedModels.find(
@@ -152,7 +155,7 @@ export default function App() {
     } finally {
       setTranscribing(false);
     }
-  }, [selectedFile, transcribing, captionStyle, engine,
+  }, [selectedFile, transcribing, captionStyle, speedMode, engine,
     downloadedModels, selectedModel, refreshEngineStatus]);
 
   const handleCancelTranscription = useCallback(async () => {
@@ -185,8 +188,9 @@ export default function App() {
   const canTranscribe = !!selectedFile && !transcribing && (
     engine === 'whisperkit' ? whisperKitReady : compatibilityReady
   );
+  const speedLabels = { fast: '快速 · Large v3 Turbo', balanced: '平衡 · Large v3', accurate: '精準時間 · Large v3' };
   const engineLabel = engine === 'whisperkit'
-    ? 'WhisperKit Large v3'
+    ? `WhisperKit ${speedLabels[speedMode]}`
     : selectedModel?.displayName || 'whisper.cpp 相容模式';
 
   return (
@@ -247,6 +251,9 @@ export default function App() {
             <span className="step-number">3</span>
             <div><h2>字幕設定</h2><p>同時生成廣東話及書面語，並選擇分句方式</p></div>
           </div>
+          {engine === 'whisperkit' && (
+            <TranscriptionSpeedSelector value={speedMode} onChange={setSpeedMode} />
+          )}
           <CaptionStyleSelector value={captionStyle} onChange={setCaptionStyle} />
         </section>
 

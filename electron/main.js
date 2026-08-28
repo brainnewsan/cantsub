@@ -203,6 +203,29 @@ let activeTranscription = null;
 
 const WHISPERKIT_MODEL_NAME = 'large-v3';
 const WHISPERKIT_MODEL_FOLDER = 'openai_whisper-large-v3';
+const WHISPERKIT_SPEED_MODES = {
+  fast: {
+    modelName: 'large-v3-v20240930_turbo',
+    modelFolder: 'openai_whisper-large-v3-v20240930_turbo',
+    modelLabel: 'Large v3 Turbo',
+    modelSize: '約 1.6 GB',
+    wordTimestamps: false,
+  },
+  balanced: {
+    modelName: WHISPERKIT_MODEL_NAME,
+    modelFolder: WHISPERKIT_MODEL_FOLDER,
+    modelLabel: 'Large v3',
+    modelSize: '約 3.1 GB',
+    wordTimestamps: false,
+  },
+  accurate: {
+    modelName: WHISPERKIT_MODEL_NAME,
+    modelFolder: WHISPERKIT_MODEL_FOLDER,
+    modelLabel: 'Large v3',
+    modelSize: '約 3.1 GB',
+    wordTimestamps: true,
+  },
+};
 
 function getWhisperKitCliPath() {
   const candidates = [
@@ -307,12 +330,16 @@ function runWhisperKitProcess({
   cliPath,
   audioPath,
   modelPath,
+  modelName,
+  modelLabel,
+  modelSize,
   modelsDir,
   language,
   prompt,
   reportDir,
   chunkingStrategy,
   computeProfile,
+  wordTimestamps,
   transcription,
 }) {
   return new Promise((resolve, reject) => {
@@ -326,14 +353,14 @@ function runWhisperKitProcess({
             '--download-tokenizer-path', modelsDir,
           ]
         : [
-            '--model', WHISPERKIT_MODEL_NAME,
+            '--model', modelName,
             '--download-model-path', modelsDir,
             '--download-tokenizer-path', modelsDir,
           ]),
       '--language', language,
       '--temperature', '0',
       '--temperature-fallback-count', '0',
-      '--word-timestamps',
+      ...(wordTimestamps ? ['--word-timestamps'] : []),
       '--chunking-strategy', chunkingStrategy,
       '--audio-encoder-compute-units', computeProfile.encoder,
       '--text-decoder-compute-units', computeProfile.decoder,
@@ -354,6 +381,8 @@ function runWhisperKitProcess({
       pid: child.pid,
       chunkingStrategy,
       computeProfile,
+      modelName,
+      wordTimestamps,
     });
 
     let output = '';
@@ -367,10 +396,10 @@ function runWhisperKitProcess({
       output += text;
 
       if (/downloading|download model|fetching/i.test(text)) {
-        sendTranscribeProgress('首次使用：正在下載完整 Large v3 模型（約 3.1 GB）…', null, 'downloading');
+        sendTranscribeProgress(`首次使用：正在下載 ${modelLabel} 模型（${modelSize}）…`, null, 'downloading');
       }
       if (/Initializing models|Model initialization/i.test(text)) {
-        sendTranscribeProgress('正在載入 WhisperKit Large v3…', null, 'loading');
+        sendTranscribeProgress(`正在載入 WhisperKit ${modelLabel}…`, null, 'loading');
       }
       if (/Starting transcription with progress tracking/i.test(text)) {
         transcriptionStarted = true;
@@ -605,7 +634,8 @@ ipcMain.handle('transcribe-whisperkit', async (
   _event,
   filePath,
   language,
-  captionStyle
+  captionStyle,
+  speedMode
 ) => {
   if (activeTranscription) {
     return { success: false, error: '已有一項轉錄正在進行。' };
@@ -657,7 +687,8 @@ ipcMain.handle('transcribe-whisperkit', async (
     if (transcription.canceled) throw new Error('TRANSCRIPTION_CANCELED');
 
     const modelsDir = getWhisperKitModelsDir();
-    let modelPath = findWhisperKitModel(modelsDir);
+    const selectedSpeedMode = WHISPERKIT_SPEED_MODES[speedMode] || WHISPERKIT_SPEED_MODES.balanced;
+    let modelPath = findWhisperKitModel(modelsDir, selectedSpeedMode.modelFolder);
     const prompt = '';
     const languageCode = language === 'written' || language === 'zh' ? 'zh' : 'yue';
     const profiles = [
@@ -677,9 +708,13 @@ ipcMain.handle('transcribe-whisperkit', async (
         } else if (profileIndex > 0) {
           sendTranscribeProgress(`GPU 載入失敗，正在切換至 ${profile.label}…`, null, 'retrying');
         } else if (!modelPath) {
-          sendTranscribeProgress('首次使用：準備下載完整 Large v3 模型（約 3.1 GB）…', null, 'downloading');
+          sendTranscribeProgress(
+            `首次使用：準備下載 ${selectedSpeedMode.modelLabel} 模型（${selectedSpeedMode.modelSize}）…`,
+            null,
+            'downloading'
+          );
         } else {
-          sendTranscribeProgress('正在載入 WhisperKit Large v3…', null, 'loading');
+          sendTranscribeProgress(`正在載入 WhisperKit ${selectedSpeedMode.modelLabel}…`, null, 'loading');
         }
 
         const reportDir = path.join(
@@ -693,15 +728,19 @@ ipcMain.handle('transcribe-whisperkit', async (
             cliPath,
             audioPath,
             modelPath,
+            modelName: selectedSpeedMode.modelName,
+            modelLabel: selectedSpeedMode.modelLabel,
+            modelSize: selectedSpeedMode.modelSize,
             modelsDir,
             language: languageCode,
             prompt,
             reportDir,
             chunkingStrategy: strategy,
             computeProfile: profile,
+            wordTimestamps: selectedSpeedMode.wordTimestamps,
             transcription,
           });
-          modelPath = findWhisperKitModel(modelsDir) || modelPath;
+          modelPath = findWhisperKitModel(modelsDir, selectedSpeedMode.modelFolder) || modelPath;
           if (attempt.srt.trim()) {
             result = attempt;
             break;

@@ -5,6 +5,7 @@ CantSub 是一款以 Electron 製作的本機廣東話字幕工具，使用 Whis
 ## 目前功能
 
 - Apple Silicon 原生 WhisperKit 轉錄
+- 快速、平衡及精準時間三種轉錄模式
 - 廣東話與書面語字幕一鍵切換
 - 自然分句或每段最多 12 字
 - SRT 預覽、複製及儲存
