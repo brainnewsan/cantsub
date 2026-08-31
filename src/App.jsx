@@ -3,71 +3,65 @@ import './App.css';
 import { getBasename } from './utils/fileUtils.js';
 
 import FileDropZone from './components/FileDropZone.jsx';
-import CaptionStyleSelector from './components/CaptionStyleSelector.jsx';
 import TranscriptionSpeedSelector from './components/TranscriptionSpeedSelector.jsx';
-import EngineSelector from './components/EngineSelector.jsx';
-import ModelList from './components/ModelList.jsx';
 import TranscribePanel from './components/TranscribePanel.jsx';
 import SrtOutput from './components/SrtOutput.jsx';
+import HistorySidebar from './components/HistorySidebar.jsx';
 
 export default function App() {
   const [selectedFile, setSelectedFile] = useState(null);
-  const [captionStyle, setCaptionStyle] = useState('sentence');
-  const [speedMode, setSpeedMode] = useState('balanced');
-  const [engine, setEngine] = useState('whisperkit');
   const [engineStatus, setEngineStatus] = useState(null);
-  const [selectedModel, setSelectedModel] = useState(null);
-  const [downloadedModels, setDownloadedModels] = useState([]);
   const [transcribing, setTranscribing] = useState(false);
   const [progress, setProgress] = useState({ status: '', percent: null, phase: '' });
-  const [downloadProgress, setDownloadProgress] = useState({});
+  const [writingProgress, setWritingProgress] = useState({ status: '', percent: null, phase: '' });
   const [srtVariants, setSrtVariants] = useState(null);
   const [outputVariant, setOutputVariant] = useState('cantonese');
   const [error, setError] = useState('');
+  const [historyRecords, setHistoryRecords] = useState([]);
+  const [historySearch, setHistorySearch] = useState('');
+  const [selectedHistoryId, setSelectedHistoryId] = useState(null);
+  const [outputSourceName, setOutputSourceName] = useState('');
   const srtContent = srtVariants?.[outputVariant] || '';
-
-  const refreshDownloadedModels = useCallback(async () => {
-    try {
-      const result = await window.electronAPI.listDownloadedModels();
-      if (result.success) setDownloadedModels(result.data);
-    } catch (loadError) {
-      console.error('Failed to list downloaded models:', loadError);
-    }
-  }, []);
 
   const refreshEngineStatus = useCallback(async () => {
     try {
       const result = await window.electronAPI.getTranscriptionEngineStatus();
       if (result.success) {
         setEngineStatus(result.data);
-        if (!result.data.whisperKitAvailable || !result.data.appleSilicon) {
-          setEngine('compatibility');
-        }
       }
     } catch (statusError) {
       console.error('Failed to inspect transcription engines:', statusError);
-      setEngine('compatibility');
+    }
+  }, []);
+
+  const refreshHistory = useCallback(async () => {
+    try {
+      const result = await window.electronAPI.listTranscriptionHistory();
+      if (result.success) setHistoryRecords(result.data);
+    } catch (historyError) {
+      console.error('Failed to list transcription history:', historyError);
     }
   }, []);
 
   useEffect(() => {
-    refreshDownloadedModels();
     refreshEngineStatus();
-  }, [refreshDownloadedModels, refreshEngineStatus]);
+    refreshHistory();
+  }, [refreshEngineStatus, refreshHistory]);
 
   useEffect(() => {
-    const dlListener = window.electronAPI.onDownloadProgress((data) => {
-      setDownloadProgress((previous) => ({ ...previous, [data.modelName]: data }));
-    });
     const txListener = window.electronAPI.onTranscribeProgress((data) => {
-      setProgress({
+      const nextProgress = {
         status: data.status,
         percent: Number.isFinite(data.percent) ? data.percent : null,
         phase: data.phase || '',
-      });
+      };
+      if (nextProgress.phase.startsWith('rewriting') || nextProgress.phase === 'downloading-language-model' || nextProgress.phase === 'verifying-language-model') {
+        setWritingProgress(nextProgress);
+      } else {
+        setProgress(nextProgress);
+      }
     });
     return () => {
-      window.electronAPI.removeListener('download-progress', dlListener);
       window.electronAPI.removeListener('transcribe-progress', txListener);
     };
   }, []);
@@ -75,65 +69,30 @@ export default function App() {
   const handleFileSelect = useCallback((file) => {
     setSelectedFile(file);
     setSrtVariants(null);
+    setWritingProgress({ status: '', percent: null, phase: '' });
     setOutputVariant('cantonese');
+    setSelectedHistoryId(null);
+    setOutputSourceName('');
     setError('');
   }, []);
-
-  const handleEngineChange = useCallback((nextEngine) => {
-    setEngine(nextEngine);
-    setSrtVariants(null);
-    setError('');
-  }, []);
-
-  const handleDownload = useCallback(async (model) => {
-    setDownloadProgress((previous) => ({
-      ...previous,
-      [model.name]: { percent: 0, downloaded: 0, total: model.sizeBytes },
-    }));
-    try {
-      const result = await window.electronAPI.downloadModel(model.name, model.url);
-      setDownloadProgress((previous) => {
-        const next = { ...previous };
-        delete next[model.name];
-        return next;
-      });
-      if (result.success) await refreshDownloadedModels();
-      else setError(`下載失敗：${result.error}`);
-    } catch (downloadError) {
-      setError(`下載錯誤：${downloadError.message}`);
-    }
-  }, [refreshDownloadedModels]);
 
   const handleTranscribe = useCallback(async () => {
     if (!selectedFile || transcribing) return;
     setTranscribing(true);
     setError('');
     setSrtVariants(null);
+    setWritingProgress({ status: '', percent: null, phase: '' });
     setProgress({ status: '正在準備…', percent: null, phase: 'preparing' });
 
     try {
       const language = 'yue';
-      let result;
-      if (engine === 'whisperkit') {
-        result = await window.electronAPI.transcribeWhisperKit(
-          selectedFile.path,
-          language,
-          captionStyle,
-          speedMode
-        );
-      } else {
-        const downloadedModel = downloadedModels.find(
-          (model) => model.name === selectedModel?.name
-        );
-        if (!downloadedModel) throw new Error('請先下載並選擇相容模式模型。');
-        result = await window.electronAPI.transcribe(
-          selectedFile.path,
-          downloadedModel.path,
-          language,
-          'transcribe',
-          ''
-        );
-      }
+      const result = await window.electronAPI.transcribeWhisperKit(
+        selectedFile.path,
+        language,
+        'sentence',
+        'balanced',
+        'auto'
+      );
 
       if (result.success) {
         const variants = typeof result.data === 'string'
@@ -141,7 +100,39 @@ export default function App() {
           : result.data;
         setSrtVariants(variants);
         setOutputVariant('cantonese');
+        setOutputSourceName(selectedFile.name);
         setProgress({ status: '完成', percent: 100, phase: 'complete' });
+        setTranscribing(false);
+        const historyResult = await window.electronAPI.saveTranscriptionHistory({
+          sourceName: selectedFile.name,
+          sourcePath: selectedFile.path,
+          engine: 'whisperkit',
+          speedMode: 'balanced',
+          workerCount: variants.workerCount || engineStatus?.recommendedWorkerCount || 1,
+          captionStyle: 'sentence',
+          cantoneseSrt: variants.cantonese,
+          writtenSrt: variants.written,
+          rawSrt: variants.raw,
+        });
+        if (historyResult.success) {
+          setSelectedHistoryId(historyResult.data.id);
+          await refreshHistory();
+        } else {
+          console.error('Unable to save transcription history:', historyResult.error);
+        }
+        window.electronAPI.startWrittenConversion(
+          variants.cantonese,
+          historyResult.success ? historyResult.data.id : null
+        ).then((writtenResult) => {
+          if (writtenResult.success) {
+            setSrtVariants((previous) => ({ ...previous, written: writtenResult.data }));
+            refreshHistory();
+          } else if (!writtenResult.canceled) {
+            setError(`書面語轉換失敗：${writtenResult.error}`);
+          }
+        }).catch((writtenError) => {
+          setError(`書面語轉換失敗：${writtenError.message}`);
+        });
         await refreshEngineStatus();
       } else if (result.canceled) {
         setProgress({ status: '已停止', percent: null, phase: 'canceled' });
@@ -155,8 +146,55 @@ export default function App() {
     } finally {
       setTranscribing(false);
     }
-  }, [selectedFile, transcribing, captionStyle, speedMode, engine,
-    downloadedModels, selectedModel, refreshEngineStatus]);
+  }, [selectedFile, transcribing, engineStatus,
+    refreshEngineStatus, refreshHistory]);
+
+  const handleSelectHistory = useCallback(async (record) => {
+    try {
+      const result = await window.electronAPI.loadTranscriptionHistory(record.id);
+      if (!result.success) throw new Error(result.error);
+      setSrtVariants({
+        cantonese: result.data.cantonese,
+        written: result.data.written,
+        raw: result.data.raw,
+      });
+      setOutputVariant('cantonese');
+      setSelectedHistoryId(record.id);
+      setOutputSourceName(result.data.metadata.sourceName);
+      setProgress({ status: '已載入本機紀錄', percent: 100, phase: 'complete' });
+      setError('');
+    } catch (historyError) {
+      setError(`載入紀錄失敗：${historyError.message}`);
+    }
+  }, []);
+
+  const handleHistoryContextMenu = useCallback(async (record) => {
+    try {
+      const menuResult = await window.electronAPI.showTranscriptionHistoryMenu();
+      const action = menuResult.action;
+      if (!action) return;
+      if (action === 'delete') {
+        if (!window.confirm(`確定刪除「${record.sourceName}」的本機轉錄紀錄？`)) return;
+        const result = await window.electronAPI.deleteTranscriptionHistory(record.id);
+        if (!result.success) throw new Error(result.error);
+        if (selectedHistoryId === record.id) {
+          setSelectedHistoryId(null);
+          setSrtVariants(null);
+          setOutputSourceName('');
+          setProgress({ status: '', percent: null, phase: '' });
+        }
+        await refreshHistory();
+      } else if (action === 'reveal') {
+        const result = await window.electronAPI.revealTranscriptionHistory(record.id);
+        if (!result.success) throw new Error(result.error);
+      } else {
+        const result = await window.electronAPI.openTranscriptionHistoryFile(record.id, action);
+        if (!result.success) throw new Error(result.error);
+      }
+    } catch (historyError) {
+      setError(`管理紀錄失敗：${historyError.message}`);
+    }
+  }, [refreshHistory, selectedHistoryId]);
 
   const handleCancelTranscription = useCallback(async () => {
     if (!transcribing) return;
@@ -171,8 +209,9 @@ export default function App() {
 
   const handleSaveSrt = useCallback(async () => {
     if (!srtContent) return;
-    const defaultName = selectedFile
-      ? `${getBasename(selectedFile.name)}.${outputVariant === 'written' ? '書面語' : '廣東話'}.srt`
+    const sourceName = outputSourceName || selectedFile?.name;
+    const defaultName = sourceName
+      ? `${getBasename(sourceName)}.${outputVariant === 'written' ? '書面語' : '廣東話'}.srt`
       : 'subtitles.srt';
     try {
       const result = await window.electronAPI.saveSrt(srtContent, defaultName);
@@ -180,18 +219,25 @@ export default function App() {
     } catch (saveError) {
       setError(`儲存失敗：${saveError.message}`);
     }
-  }, [srtContent, selectedFile, outputVariant]);
+  }, [srtContent, selectedFile, outputSourceName, outputVariant]);
 
-  const downloadedModelNames = downloadedModels.map((model) => model.name);
-  const compatibilityReady = !!selectedModel && downloadedModelNames.includes(selectedModel.name);
+  const handleSaveTxt = useCallback(async (textContent) => {
+    if (!textContent) return;
+    const sourceName = outputSourceName || selectedFile?.name;
+    const defaultName = sourceName
+      ? `${getBasename(sourceName)}.${outputVariant === 'written' ? '書面語' : '廣東話'}.純對白.txt`
+      : 'dialogue.txt';
+    try {
+      const result = await window.electronAPI.saveText(textContent, defaultName);
+      if (!result.success && !result.canceled) setError(`儲存失敗：${result.error}`);
+    } catch (saveError) {
+      setError(`儲存失敗：${saveError.message}`);
+    }
+  }, [selectedFile, outputSourceName, outputVariant]);
+
   const whisperKitReady = !!engineStatus?.whisperKitAvailable && !!engineStatus?.appleSilicon;
-  const canTranscribe = !!selectedFile && !transcribing && (
-    engine === 'whisperkit' ? whisperKitReady : compatibilityReady
-  );
-  const speedLabels = { fast: '快速 · Large v3 Turbo', balanced: '平衡 · Large v3', accurate: '精準時間 · Large v3' };
-  const engineLabel = engine === 'whisperkit'
-    ? `WhisperKit ${speedLabels[speedMode]}`
-    : selectedModel?.displayName || 'whisper.cpp 相容模式';
+  const canTranscribe = !!selectedFile && !transcribing && whisperKitReady;
+  const engineLabel = 'WhisperKit Large v3';
 
   return (
     <div className="app">
@@ -206,6 +252,7 @@ export default function App() {
         </div>
       </header>
 
+      <div className="app-workspace">
       <main className="app-body">
         <div className="intro-row">
           <div>
@@ -229,39 +276,16 @@ export default function App() {
         <section className="panel-card">
           <div className="panel-heading">
             <span className="step-number">2</span>
-            <div><h2>選擇轉錄引擎</h2><p>預設使用完整品質 WhisperKit；相容模式可隨時後備</p></div>
+            <div><h2>字幕設定</h2></div>
           </div>
-          <EngineSelector engine={engine} onChange={handleEngineChange} status={engineStatus} />
-          {engine === 'compatibility' && (
-            <div className="compatibility-models">
-              <div className="subsection-title">相容模式模型</div>
-              <ModelList
-                downloadedModels={downloadedModelNames}
-                downloadProgress={downloadProgress}
-                onDownload={handleDownload}
-                selectedModel={selectedModel}
-                onSelectModel={(model) => { setSelectedModel(model); setError(''); }}
-              />
-            </div>
-          )}
-        </section>
-
-        <section className="panel-card">
-          <div className="panel-heading">
-            <span className="step-number">3</span>
-            <div><h2>字幕設定</h2><p>同時生成廣東話及書面語，並選擇分句方式</p></div>
-          </div>
-          {engine === 'whisperkit' && (
-            <TranscriptionSpeedSelector value={speedMode} onChange={setSpeedMode} />
-          )}
-          <CaptionStyleSelector value={captionStyle} onChange={setCaptionStyle} />
+          <TranscriptionSpeedSelector />
         </section>
 
         {selectedFile && (
           <section className="panel-card action-card">
             <div className="panel-heading">
               <span className={`step-number${srtContent ? ' completed' : ''}`}>
-                {srtContent ? '✓' : '4'}
+                {srtContent ? '✓' : '3'}
               </span>
               <div><h2>生成字幕</h2><p>下載模型、載入與轉錄會清楚分開顯示</p></div>
             </div>
@@ -285,10 +309,22 @@ export default function App() {
               outputVariant={outputVariant}
               onVariantChange={setOutputVariant}
               onSave={handleSaveSrt}
+              onSaveTxt={handleSaveTxt}
+              writing={writingProgress.phase === 'rewriting' || writingProgress.phase === 'downloading-language-model' || writingProgress.phase === 'verifying-language-model'}
+              writingPercent={writingProgress.percent}
             />
           </section>
         )}
       </main>
+      <HistorySidebar
+        records={historyRecords}
+        search={historySearch}
+        onSearch={setHistorySearch}
+        selectedId={selectedHistoryId}
+        onSelect={handleSelectHistory}
+        onContextMenu={handleHistoryContextMenu}
+      />
+      </div>
     </div>
   );
 }

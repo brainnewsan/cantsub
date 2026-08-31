@@ -151,3 +151,21 @@ export function countSubtitles(srtContent) {
   const matches = srtContent.match(/\d{2}:\d{2}:\d{2}[,\.]\d{3}\s*-->/g);
   return matches ? matches.length : 0;
 }
+
+/** Convert SRT into dialogue-only text: one subtitle cue per line. */
+export function srtToPlainText(srtContent) {
+  if (!srtContent || typeof srtContent !== 'string') return '';
+
+  const dialogueLines = srtContent
+    .trim()
+    .split(/\n\s*\n/u)
+    .map((block) => {
+      const lines = block.split('\n').map((line) => line.trim());
+      const timestampIndex = lines.findIndex((line) => line.includes('-->'));
+      if (timestampIndex < 0) return '';
+      return lines.slice(timestampIndex + 1).filter(Boolean).join(' ');
+    })
+    .filter(Boolean);
+
+  return dialogueLines.length ? `${dialogueLines.join('\n')}\n` : '';
+}

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -17,8 +17,94 @@ try {
 }
 
 let mainWindow = null;
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
 
 const SUPPORTED_EXTENSIONS = ['mp4', 'mp3', 'm4a', 'wav', 'mkv', 'mov', 'avi', 'flac', 'ogg', 'wma', 'aac'];
+const HISTORY_FILES = {
+  cantoneseSrt: 'cantonese.srt',
+  cantoneseTxt: 'cantonese.txt',
+  writtenSrt: 'written.srt',
+  writtenTxt: 'written.txt',
+  rawSrt: 'raw.srt',
+};
+const NEURAL_ENGINE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function getEnginePreferencesPath() {
+  return path.join(app.getPath('userData'), 'engine-preferences.json');
+}
+
+function readEnginePreferences() {
+  try {
+    return JSON.parse(fs.readFileSync(getEnginePreferencesPath(), 'utf8'));
+  } catch (error) {
+    return {};
+  }
+}
+
+function markNeuralEngineUnavailable(reason) {
+  const preferences = readEnginePreferences();
+  preferences.neuralEngineUnavailableUntil = Date.now() + NEURAL_ENGINE_COOLDOWN_MS;
+  preferences.neuralEngineFailureReason = reason || 'Core ML 載入失敗';
+  preferences.neuralEngineFailedAt = new Date().toISOString();
+  fs.writeFileSync(getEnginePreferencesPath(), JSON.stringify(preferences, null, 2), 'utf8');
+}
+
+function getNeuralEngineCooldown() {
+  const preferences = readEnginePreferences();
+  const unavailableUntil = Number(preferences.neuralEngineUnavailableUntil) || 0;
+  return {
+    active: unavailableUntil > Date.now(),
+    unavailableUntil,
+    reason: preferences.neuralEngineFailureReason || '',
+  };
+}
+
+function getRecommendedWorkerCount() {
+  const logicalCores = Math.max(1, os.cpus().length);
+  return Math.max(1, Math.floor(logicalCores * 0.8));
+}
+
+function getTranscriptionsDir() {
+  const directory = path.join(app.getPath('userData'), 'transcriptions');
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+function getHistoryRecordDir(id) {
+  if (typeof id !== 'string' || !/^[a-f0-9-]{20,}$/i.test(id)) {
+    throw new Error('無效的轉錄紀錄 ID。');
+  }
+  return path.join(getTranscriptionsDir(), id);
+}
+
+function srtToDialogueText(srtContent) {
+  if (!srtContent || typeof srtContent !== 'string') return '';
+  const lines = srtContent
+    .trim()
+    .split(/\n\s*\n/u)
+    .map((block) => {
+      const blockLines = block.split('\n').map((line) => line.trim());
+      const timestampIndex = blockLines.findIndex((line) => line.includes('-->'));
+      return timestampIndex < 0
+        ? ''
+        : blockLines.slice(timestampIndex + 1).filter(Boolean).join(' ');
+    })
+    .filter(Boolean);
+  return lines.length ? `${lines.join('\n')}\n` : '';
+}
+
+function readHistoryMetadata(recordDir) {
+  const metadataPath = path.join(recordDir, 'metadata.json');
+  if (!fs.existsSync(metadataPath)) return null;
+  const metadata = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+  return { ...metadata, directory: recordDir };
+}
+
+function historyFilePath(recordDir, fileKey) {
+  const fileName = HISTORY_FILES[fileKey];
+  if (!fileName) throw new Error('不支援的歷史紀錄檔案類型。');
+  return path.join(recordDir, fileName);
+}
 
 function getBundledRuntimePath(name) {
   if (!app.isPackaged) return path.join(__dirname, '..', 'assets', 'runtime', name);
@@ -41,9 +127,9 @@ function getFfmpegPath() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 1100,
+    width: 1280,
     height: 750,
-    minWidth: 900,
+    minWidth: 940,
     minHeight: 600,
     vibrancy: 'under-window',
     visualEffectState: 'active',
@@ -72,15 +158,26 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(() => {
-  createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
   });
-});
+
+  app.whenReady().then(() => {
+    createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -149,6 +246,165 @@ ipcMain.handle('save-srt', async (_event, srtContent, defaultName) => {
   }
 });
 
+ipcMain.handle('save-text', async (_event, textContent, defaultName) => {
+  try {
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '儲存純對白文字檔（沒有 timecode）',
+      defaultPath: defaultName || 'dialogue.txt',
+      filters: [
+        { name: 'TXT 純對白（沒有 timecode）', extensions: ['txt'] },
+        { name: '所有檔案', extensions: ['*'] },
+      ],
+    });
+
+    if (result.canceled || !result.filePath) {
+      return { success: false, canceled: true };
+    }
+
+    fs.writeFileSync(result.filePath, textContent, 'utf8');
+    return { success: true, filePath: result.filePath };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+// Local transcription history. File names are fixed and record IDs are
+// validated so renderer input can never escape the app data directory.
+ipcMain.handle('list-transcription-history', async () => {
+  try {
+    const records = fs.readdirSync(getTranscriptionsDir(), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => {
+        try { return readHistoryMetadata(path.join(getTranscriptionsDir(), entry.name)); }
+        catch (error) { return null; }
+      })
+      .filter(Boolean)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return { success: true, data: records };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('save-transcription-history', async (_event, payload) => {
+  try {
+    if (!payload || typeof payload.cantoneseSrt !== 'string' || !payload.cantoneseSrt.trim()) {
+      throw new Error('沒有可儲存的字幕內容。');
+    }
+    const id = crypto.randomUUID();
+    const recordDir = getHistoryRecordDir(id);
+    fs.mkdirSync(recordDir, { recursive: true });
+    const cantoneseSrt = payload.cantoneseSrt;
+    const writtenSrt = typeof payload.writtenSrt === 'string' && payload.writtenSrt.trim()
+      ? payload.writtenSrt : cantoneseSrt;
+    const rawSrt = typeof payload.rawSrt === 'string' && payload.rawSrt.trim()
+      ? payload.rawSrt : cantoneseSrt;
+    fs.writeFileSync(historyFilePath(recordDir, 'cantoneseSrt'), cantoneseSrt, 'utf8');
+    fs.writeFileSync(historyFilePath(recordDir, 'cantoneseTxt'), srtToDialogueText(cantoneseSrt), 'utf8');
+    fs.writeFileSync(historyFilePath(recordDir, 'writtenSrt'), writtenSrt, 'utf8');
+    fs.writeFileSync(historyFilePath(recordDir, 'writtenTxt'), srtToDialogueText(writtenSrt), 'utf8');
+    fs.writeFileSync(historyFilePath(recordDir, 'rawSrt'), rawSrt, 'utf8');
+    const sourceName = path.basename(String(payload.sourceName || '未命名轉錄'));
+    const metadata = {
+      id,
+      sourceName,
+      sourcePath: typeof payload.sourcePath === 'string' ? payload.sourcePath : '',
+      createdAt: new Date().toISOString(),
+      engine: payload.engine === 'compatibility' ? 'compatibility' : 'whisperkit',
+      speedMode: ['fast', 'balanced', 'accurate'].includes(payload.speedMode)
+        ? payload.speedMode : 'balanced',
+      workerCount: Math.min(8, Math.max(1, Math.round(Number(payload.workerCount) || 4))),
+      captionStyle: payload.captionStyle === 'compact' ? 'compact' : 'sentence',
+      subtitleCount: (cantoneseSrt.match(/-->/g) || []).length,
+      files: HISTORY_FILES,
+    };
+    fs.writeFileSync(path.join(recordDir, 'metadata.json'), JSON.stringify(metadata, null, 2), 'utf8');
+    return { success: true, data: { ...metadata, directory: recordDir } };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('update-transcription-history-written', async (_event, id, writtenSrt) => {
+  try {
+    const recordDir = getHistoryRecordDir(id);
+    if (!readHistoryMetadata(recordDir)) throw new Error('找不到這項轉錄紀錄。');
+    if (typeof writtenSrt !== 'string' || !writtenSrt.trim()) throw new Error('沒有可儲存的書面語字幕。');
+    fs.writeFileSync(historyFilePath(recordDir, 'writtenSrt'), writtenSrt, 'utf8');
+    fs.writeFileSync(historyFilePath(recordDir, 'writtenTxt'), srtToDialogueText(writtenSrt), 'utf8');
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('load-transcription-history', async (_event, id) => {
+  try {
+    const recordDir = getHistoryRecordDir(id);
+    const metadata = readHistoryMetadata(recordDir);
+    if (!metadata) throw new Error('找不到這項轉錄紀錄。');
+    const read = (key) => fs.existsSync(historyFilePath(recordDir, key))
+      ? fs.readFileSync(historyFilePath(recordDir, key), 'utf8') : '';
+    return { success: true, data: {
+      metadata,
+      cantonese: read('cantoneseSrt'),
+      written: read('writtenSrt'),
+      raw: read('rawSrt'),
+    } };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('delete-transcription-history', async (_event, id) => {
+  try {
+    const recordDir = getHistoryRecordDir(id);
+    if (!fs.existsSync(path.join(recordDir, 'metadata.json'))) throw new Error('找不到這項轉錄紀錄。');
+    fs.rmSync(recordDir, { recursive: true, force: true });
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('reveal-transcription-history', async (_event, id) => {
+  try {
+    const recordDir = getHistoryRecordDir(id);
+    shell.showItemInFolder(path.join(recordDir, 'metadata.json'));
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('open-transcription-history-file', async (_event, id, fileKey) => {
+  try {
+    const targetPath = historyFilePath(getHistoryRecordDir(id), fileKey);
+    if (!fs.existsSync(targetPath)) throw new Error('找不到所選檔案。');
+    const openError = await shell.openPath(targetPath);
+    if (openError) throw new Error(openError);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('show-transcription-history-menu', async () => new Promise((resolve) => {
+  let action = null;
+  const choose = (value) => { action = value; };
+  const menu = Menu.buildFromTemplate([
+    { label: '在 Finder 顯示', click: () => choose('reveal') },
+    { type: 'separator' },
+    { label: '開啟廣東話 SRT', click: () => choose('cantoneseSrt') },
+    { label: '開啟廣東話 TXT（沒有 timecode）', click: () => choose('cantoneseTxt') },
+    { label: '開啟書面語 SRT', click: () => choose('writtenSrt') },
+    { label: '開啟書面語 TXT（沒有 timecode）', click: () => choose('writtenTxt') },
+    { type: 'separator' },
+    { label: '刪除紀錄…', click: () => choose('delete') },
+  ]);
+  menu.popup({ window: mainWindow, callback: () => resolve({ success: true, action }) });
+}));
+
 // ─────────────────────────────────────────────
 // IPC: get-models-dir
 // ─────────────────────────────────────────────
@@ -209,6 +465,10 @@ const WHISPERKIT_SPEED_MODES = {
     modelFolder: 'openai_whisper-large-v3-v20240930_turbo',
     modelLabel: 'Large v3 Turbo',
     modelSize: '約 1.6 GB',
+    lowMemoryModelName: 'large-v3-v20240930_turbo_632MB',
+    lowMemoryModelFolder: 'openai_whisper-large-v3-v20240930_turbo_632MB',
+    lowMemoryModelLabel: 'Large v3 Turbo（M1／低記憶體版）',
+    lowMemoryModelSize: '約 632 MB',
     wordTimestamps: false,
   },
   balanced: {
@@ -395,28 +655,54 @@ function runWhisperKitProcess({
     let lastElapsedSecond = -1;
     let modelLoadingStartedAt = null;
     let modelLoadingTimer = null;
+    let modelLoadTimeout = null;
+    let forceKillTimer = null;
+    let modelLoadTimedOut = false;
 
     const stopModelLoadingTimer = () => {
       if (modelLoadingTimer) clearInterval(modelLoadingTimer);
+      if (modelLoadTimeout) clearTimeout(modelLoadTimeout);
       modelLoadingTimer = null;
+      modelLoadTimeout = null;
     };
 
     const startModelLoadingTimer = () => {
       if (modelLoadingTimer) return;
       modelLoadingStartedAt = Date.now();
+      const acceleratorLabel = computeProfile.encoder === 'cpuAndNeuralEngine'
+        ? 'Neural Engine'
+        : 'GPU';
       sendTranscribeProgress(
-        `正在為 Neural Engine 載入／編譯 ${modelLabel}… 首次使用可能需數分鐘`,
+        `正在為 ${acceleratorLabel} 載入／編譯 ${modelLabel}… 首次使用可能需數分鐘`,
         null,
         'compiling-model'
       );
       modelLoadingTimer = setInterval(() => {
         const elapsedSeconds = (Date.now() - modelLoadingStartedAt) / 1000;
         sendTranscribeProgress(
-          `正在為 Neural Engine 載入／編譯 ${modelLabel}… 已用 ${formatElapsedSeconds(elapsedSeconds)}`,
+          `正在為 ${acceleratorLabel} 載入／編譯 ${modelLabel}… 已用 ${formatElapsedSeconds(elapsedSeconds)}`,
           null,
           'compiling-model'
         );
       }, 5000);
+      // Core ML can occasionally hang forever while compiling an execution
+      // plan. End this attempt so the caller can retry with the GPU profile.
+      modelLoadTimeout = setTimeout(() => {
+        if (settled || transcriptionStarted) return;
+        modelLoadTimedOut = true;
+        if (computeProfile.encoder === 'cpuAndNeuralEngine') {
+          markNeuralEngineUnavailable('WhisperKit Large v3 載入逾時');
+        }
+        sendTranscribeProgress(
+          `${acceleratorLabel} 載入逾時，正在停止並切換後備模式…`,
+          null,
+          'retrying'
+        );
+        if (!child.killed) child.kill('SIGTERM');
+        forceKillTimer = setTimeout(() => {
+          if (!settled) child.kill('SIGKILL');
+        }, 10000);
+      }, 180000);
     };
 
     const handleOutput = (chunk) => {
@@ -474,12 +760,18 @@ function runWhisperKitProcess({
       }
     };
 
+    // A cached model may hang before WhisperKit prints its initialization
+    // banner, so start the same watchdog immediately when no download is
+    // expected. Downloading models remains exempt from this timeout.
+    if (modelPath) startModelLoadingTimer();
+
     child.stdout.on('data', handleOutput);
     child.stderr.on('data', handleOutput);
     child.on('error', (error) => {
       if (settled) return;
       settled = true;
       stopModelLoadingTimer();
+      if (forceKillTimer) clearTimeout(forceKillTimer);
       console.error('[WhisperKit] process error', { pid: child.pid, error: error.message });
       reject(new Error(`無法啟動 WhisperKit：${error.message}`));
     });
@@ -487,9 +779,14 @@ function runWhisperKitProcess({
       if (settled) return;
       settled = true;
       stopModelLoadingTimer();
+      if (forceKillTimer) clearTimeout(forceKillTimer);
       console.log('[WhisperKit] process closed', { pid: child.pid, code, signal });
       if (transcription.canceled) {
         reject(new Error('TRANSCRIPTION_CANCELED'));
+        return;
+      }
+      if (modelLoadTimedOut) {
+        reject(new Error('WHISPERKIT_LOAD_TIMEOUT'));
         return;
       }
       if (code !== 0) {
@@ -514,6 +811,9 @@ ipcMain.handle('get-transcription-engine-status', async () => {
         whisperKitModelPath: modelPath,
         whisperKitModelSize: '約 3.1 GB',
         appleSilicon: process.arch === 'arm64' && process.platform === 'darwin',
+        neuralEngineCooldown: getNeuralEngineCooldown(),
+        recommendedWorkerCount: getRecommendedWorkerCount(),
+        performanceTargetPercent: 80,
       },
     };
   } catch (error) {
@@ -666,7 +966,8 @@ ipcMain.handle('transcribe-whisperkit', async (
   filePath,
   language,
   captionStyle,
-  speedMode
+  speedMode,
+  requestedWorkerCount
 ) => {
   if (activeTranscription) {
     return { success: false, error: '已有一項轉錄正在進行。' };
@@ -703,6 +1004,7 @@ ipcMain.handle('transcribe-whisperkit', async (
       await new Promise((resolve, reject) => {
         const child = execFile(ffmpegPath, [
           '-i', filePath,
+          '-vn',
           '-ar', '16000',
           '-ac', '1',
           '-c:a', 'pcm_s16le',
@@ -718,16 +1020,33 @@ ipcMain.handle('transcribe-whisperkit', async (
     if (transcription.canceled) throw new Error('TRANSCRIPTION_CANCELED');
 
     const modelsDir = getWhisperKitModelsDir();
-    const selectedSpeedMode = WHISPERKIT_SPEED_MODES[speedMode] || WHISPERKIT_SPEED_MODES.balanced;
+    const totalMemoryGb = os.totalmem() / (1024 ** 3);
+    const baseSpeedMode = WHISPERKIT_SPEED_MODES[speedMode] || WHISPERKIT_SPEED_MODES.balanced;
+    const useLowMemoryTurbo = speedMode === 'fast' && totalMemoryGb <= 12;
+    const selectedSpeedMode = useLowMemoryTurbo
+      ? {
+          ...baseSpeedMode,
+          modelName: baseSpeedMode.lowMemoryModelName,
+          modelFolder: baseSpeedMode.lowMemoryModelFolder,
+          modelLabel: baseSpeedMode.lowMemoryModelLabel,
+          modelSize: baseSpeedMode.lowMemoryModelSize,
+        }
+      : baseSpeedMode;
     let modelPath = findWhisperKitModel(modelsDir, selectedSpeedMode.modelFolder);
     const prompt = '';
     const languageCode = language === 'written' || language === 'zh' ? 'zh' : 'yue';
-    const totalMemoryGb = os.totalmem() / (1024 ** 3);
-    const concurrentWorkerCount = totalMemoryGb <= 12 ? 1 : 2;
-    const profiles = [
-      { encoder: 'cpuAndNeuralEngine', decoder: 'cpuAndNeuralEngine', label: 'Neural Engine' },
-      { encoder: 'cpuAndGPU', decoder: 'cpuAndGPU', label: 'GPU' },
-    ];
+    const concurrentWorkerCount = requestedWorkerCount === 'auto' || requestedWorkerCount == null
+      ? getRecommendedWorkerCount()
+      : Math.min(8, Math.max(1, Math.round(Number(requestedWorkerCount) || getRecommendedWorkerCount())));
+    const neuralEngineCooldown = getNeuralEngineCooldown();
+    const profiles = useLowMemoryTurbo
+      ? [{ encoder: 'cpuAndGPU', decoder: 'cpuAndGPU', label: 'GPU' }]
+      : neuralEngineCooldown.active
+        ? [{ encoder: 'cpuAndGPU', decoder: 'cpuAndGPU', label: 'GPU' }]
+        : [
+          { encoder: 'cpuAndNeuralEngine', decoder: 'cpuAndGPU', label: 'Neural Engine＋GPU' },
+          { encoder: 'cpuAndGPU', decoder: 'cpuAndGPU', label: 'GPU' },
+        ];
 
     let lastError = null;
     let result = null;
@@ -740,6 +1059,8 @@ ipcMain.handle('transcribe-whisperkit', async (
           sendTranscribeProgress('VAD 未找到可靠人聲，正在以完整音訊重試…', null, 'retrying');
         } else if (profileIndex > 0) {
           sendTranscribeProgress(`Neural Engine 載入失敗，正在切換至 ${profile.label}…`, null, 'retrying');
+        } else if (neuralEngineCooldown.active && !useLowMemoryTurbo) {
+          sendTranscribeProgress('Neural Engine 上次載入失敗，本次直接使用 GPU…', null, 'loading');
         } else if (!modelPath) {
           sendTranscribeProgress(
             `首次使用：準備下載 ${selectedSpeedMode.modelLabel} 模型（${selectedSpeedMode.modelSize}）…`,
@@ -782,8 +1103,11 @@ ipcMain.handle('transcribe-whisperkit', async (
           lastError = new Error('WhisperKit 沒有在音訊中找到可轉錄的人聲。');
         } catch (error) {
           lastError = error;
-          const isCoreMlLoadError = /CoreML|execution plan|pixelBufferFailed|model\.mil/i.test(error.message);
+          const isCoreMlLoadError = /CoreML|execution plan|pixelBufferFailed|model\.mil|WHISPERKIT_LOAD_TIMEOUT/i.test(error.message);
           if (!isCoreMlLoadError) throw error;
+          if (profile.encoder === 'cpuAndNeuralEngine') {
+            markNeuralEngineUnavailable(error.message);
+          }
           break;
         }
       }
@@ -804,13 +1128,14 @@ ipcMain.handle('transcribe-whisperkit', async (
       throw new Error('辨識結果只包含重複字句或無效內容，已安全略過。請嘗試相容引擎。');
     }
 
-    sendTranscribeProgress('完成', 100, 'complete');
-    const writtenSrt = await convertSrtWithLocalLanguageModel(cleanedSrt, transcription);
+    sendTranscribeProgress('廣東話字幕完成', 100, 'complete');
     return {
       success: true,
       data: {
         cantonese: cleanedSrt,
-        written: writtenSrt,
+        written: cleanedSrt,
+        raw: result.srt,
+        workerCount: concurrentWorkerCount,
       },
     };
   } catch (error) {
@@ -826,7 +1151,33 @@ ipcMain.handle('transcribe-whisperkit', async (
     for (const reportDir of reportDirs) {
       try { fs.rmSync(reportDir, { recursive: true, force: true }); } catch (error) { /* ignore */ }
     }
+    transcription.process = null;
     if (activeTranscription === transcription) activeTranscription = null;
+  }
+});
+
+ipcMain.handle('start-written-conversion', async (_event, srtContent, historyId) => {
+  if (typeof srtContent !== 'string' || !srtContent.trim()) {
+    return { success: false, error: '沒有可轉換的字幕。' };
+  }
+
+  const conversion = { process: null, canceled: false };
+  try {
+    sendTranscribeProgress('正在準備書面語轉換…', 5, 'rewriting');
+    const writtenSrt = await convertSrtWithLocalLanguageModel(srtContent, conversion);
+    sendTranscribeProgress('正在完成書面語轉換…', 90, 'rewriting');
+    if (historyId) {
+      const recordDir = getHistoryRecordDir(historyId);
+      if (!readHistoryMetadata(recordDir)) throw new Error('找不到這項轉錄紀錄。');
+      fs.writeFileSync(historyFilePath(recordDir, 'writtenSrt'), writtenSrt, 'utf8');
+      fs.writeFileSync(historyFilePath(recordDir, 'writtenTxt'), srtToDialogueText(writtenSrt), 'utf8');
+    }
+    sendTranscribeProgress('書面語轉換完成', 100, 'rewriting-complete');
+    return { success: true, data: writtenSrt };
+  } catch (error) {
+    if (error.message === 'TRANSCRIPTION_CANCELED') return { success: false, canceled: true };
+    console.error('Written Chinese conversion failed:', error);
+    return { success: false, error: error.message };
   }
 });
 
@@ -1415,7 +1766,7 @@ async function convertSrtWithLocalLanguageModel(srtContent, transcription) {
   const drafts = texts.map(convertCantoneseToWrittenChinese);
   if (!texts.length) return srtContent;
 
-  sendTranscribeProgress('正在用本機語言模型生成書面語…', null, 'rewriting');
+  sendTranscribeProgress('正在用本機語言模型生成書面語…', 25, 'rewriting');
   const prompt = [
     '你是香港繁體中文字幕編輯。以下是已初步轉成書面語的字幕草稿，請逐句修正文法，使內容自然並忠於原意。',
     '規則：保留每句的英文及專有名詞；不要新增資料；「啦」可以保留；不得保留「呀」或「囉」，應按語境改寫或刪除。',
@@ -1462,6 +1813,7 @@ async function convertSrtWithLocalLanguageModel(srtContent, transcription) {
       child.on('close', (code) => {
         if (transcription.canceled) return reject(new Error('TRANSCRIPTION_CANCELED'));
         if (code !== 0) return reject(new Error(stderr.trim() || `本機語言模型以狀態 ${code} 結束`));
+        sendTranscribeProgress('正在整理書面語結果…', 75, 'rewriting');
         resolve(stdout);
       });
     });

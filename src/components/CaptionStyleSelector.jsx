@@ -11,15 +11,6 @@ export default function CaptionStyleSelector({ value, onChange }) {
           onClick={() => onChange('sentence')}
         >
           自然分句
-          <small>一句一段字幕</small>
-        </button>
-        <button
-          type="button"
-          className={value === 'compact' ? 'selected' : ''}
-          onClick={() => onChange('compact')}
-        >
-          精簡分句
-          <small>每段最多 12 字</small>
         </button>
       </div>
     </div>

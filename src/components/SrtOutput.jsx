@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect } from 'react';
-import { countSubtitles } from '../utils/srtFormatter.js';
+import { countSubtitles, srtToPlainText } from '../utils/srtFormatter.js';
 
 /**
  * SrtOutput – displays the generated SRT content with save and copy actions.
@@ -8,10 +8,11 @@ import { countSubtitles } from '../utils/srtFormatter.js';
  *   srtContent: string – formatted SRT content
  *   onSave(): void     – called when user clicks Save
  */
-export default function SrtOutput({ srtContent, outputVariant, onVariantChange, onSave }) {
+export default function SrtOutput({ srtContent, outputVariant, onVariantChange, onSave, onSaveTxt, writing, writingPercent }) {
   const [copied, setCopied] = useState(false);
 
   const subtitleCount = countSubtitles(srtContent);
+  const plainTextContent = srtToPlainText(srtContent);
 
   useEffect(() => setCopied(false), [outputVariant]);
 
@@ -62,7 +63,7 @@ export default function SrtOutput({ srtContent, outputVariant, onVariantChange, 
             className={outputVariant === 'written' ? 'selected' : ''}
             onClick={() => onVariantChange('written')}
           >
-            書面語
+            {writing ? `書面語轉換中 ${writingPercent == null ? '…' : `${writingPercent}%`}` : '書面語'}
           </button>
         </div>
       </div>
@@ -78,6 +79,9 @@ export default function SrtOutput({ srtContent, outputVariant, onVariantChange, 
       <div className="srt-actions">
         <button className="btn-save" onClick={onSave}>
           💾 儲存字幕 / Save SRT File
+        </button>
+        <button className="btn-save-txt" onClick={() => onSaveTxt(plainTextContent)}>
+          📄 TXT 純對白（沒有 timecode）
         </button>
         <button
           className={`btn-copy${copied ? ' copied' : ''}`}

@@ -11,6 +11,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveSrt: (srtContent, defaultName) =>
     ipcRenderer.invoke('save-srt', srtContent, defaultName),
 
+  // Save dialogue-only TXT without sequence numbers or timecodes.
+  saveText: (textContent, defaultName) =>
+    ipcRenderer.invoke('save-text', textContent, defaultName),
+
+  listTranscriptionHistory: () => ipcRenderer.invoke('list-transcription-history'),
+  saveTranscriptionHistory: (payload) => ipcRenderer.invoke('save-transcription-history', payload),
+  loadTranscriptionHistory: (id) => ipcRenderer.invoke('load-transcription-history', id),
+  deleteTranscriptionHistory: (id) => ipcRenderer.invoke('delete-transcription-history', id),
+  revealTranscriptionHistory: (id) => ipcRenderer.invoke('reveal-transcription-history', id),
+  openTranscriptionHistoryFile: (id, fileKey) =>
+    ipcRenderer.invoke('open-transcription-history-file', id, fileKey),
+  showTranscriptionHistoryMenu: () => ipcRenderer.invoke('show-transcription-history-menu'),
+
   // Download a whisper model with progress
   downloadModel: (modelName, url) =>
     ipcRenderer.invoke('download-model', modelName, url),
@@ -26,8 +39,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('transcribe', filePath, modelPath, language, task, customPrompt),
 
   // Run the native Apple Silicon WhisperKit engine.
-  transcribeWhisperKit: (filePath, language, captionStyle, speedMode) =>
-    ipcRenderer.invoke('transcribe-whisperkit', filePath, language, captionStyle, speedMode),
+  transcribeWhisperKit: (filePath, language, captionStyle, speedMode, workerCount) =>
+    ipcRenderer.invoke('transcribe-whisperkit', filePath, language, captionStyle, speedMode, workerCount),
+  startWrittenConversion: (srtContent, historyId) =>
+    ipcRenderer.invoke('start-written-conversion', srtContent, historyId),
 
   // Report whether WhisperKit and its full-quality model are ready.
   getTranscriptionEngineStatus: () =>
